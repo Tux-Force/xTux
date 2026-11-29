@@ -130,7 +130,7 @@ fn check_tokens(
 pub async fn authenticate_device(
     client: &reqwest::Client,
     username: String,
-    private_key: rsa::RsaPrivateKey,
+    private_key: rsa::PrivateKey,
 ) -> Result<soap::RequestSecurityTokenResponseCollection, rst::RSTError> {
     let request = rst::RSTRequestBuilder::new()
         .username(soap::UsernameToken::devicetoken(username))

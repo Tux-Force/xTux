@@ -94,7 +94,7 @@ mod test {
         let endpoints: TitleEndpointsResponse =
             serde_json::from_str(include_str!("../../../testdata/title_endpoints.json")).unwrap();
         let mut signer = RequestSigner {
-            keypair: SecretKey::random(&mut rand_core_compat::Rng),
+            keypair: SecretKey::from_slice(&[7u8; 32]).unwrap(),
             signature_policy_cache: SignaturePolicyCache::new(endpoints),
         };
         let ts = Utc.with_ymd_and_hms(2026, 10, 9, 12, 0, 0).unwrap();
@@ -104,7 +104,7 @@ mod test {
 
         // xal's http::Request path drops every header (it `replace`s an Option<&mut HeaderMap>),
         // so compare through its reqwest path instead.
-        let request = reqwest011::Client::new()
+        let request = reqwest::Client::new()
             .post(url)
             .header("Authorization", authorization)
             .body(body.clone())
@@ -131,39 +131,5 @@ mod test {
         )
         .unwrap();
         assert_eq!(got, expected);
-    }
-
-    /// p256 0.13 wants a rand_core 0.6 RNG; adapt the workspace's rand without adding a dep.
-    mod rand_core_compat {
-        pub struct Rng;
-        impl p256::elliptic_curve::rand_core::CryptoRng for Rng {}
-        impl p256::elliptic_curve::rand_core::RngCore for Rng {
-            fn next_u32(&mut self) -> u32 {
-                let mut b = [0u8; 4];
-                self.fill_bytes(&mut b);
-                u32::from_le_bytes(b)
-            }
-            fn next_u64(&mut self) -> u64 {
-                let mut b = [0u8; 8];
-                self.fill_bytes(&mut b);
-                u64::from_le_bytes(b)
-            }
-            fn fill_bytes(&mut self, dest: &mut [u8]) {
-                getrandom_fill(dest);
-            }
-            fn try_fill_bytes(
-                &mut self,
-                dest: &mut [u8],
-            ) -> Result<(), p256::elliptic_curve::rand_core::Error> {
-                getrandom_fill(dest);
-                Ok(())
-            }
-        }
-        fn getrandom_fill(dest: &mut [u8]) {
-            use std::io::Read;
-            std::fs::File::open("/dev/urandom")
-                .and_then(|mut f| f.read_exact(dest))
-                .expect("urandom");
-        }
     }
 }
