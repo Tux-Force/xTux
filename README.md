@@ -71,6 +71,7 @@ Every [release](https://github.com/Tux-Force/xTux/releases) ships the same CI-bu
 | openSUSE Tumbleweed | `xtux-<version>-1.x86_64.rpm` | `sudo zypper install --allow-unsigned-rpm ./xtux-*.x86_64.rpm` |
 | Arch Linux, Manjaro, EndeavourOS | `xtux-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./xtux-*.pkg.tar.zst` |
 | Any distribution (sandboxed) | `xtux-linux-x86_64.flatpak` | `flatpak install --user ./xtux-linux-x86_64.flatpak` |
+| Any distribution (single file) | `xtux-<version>-x86_64.AppImage` | `chmod +x xtux-*.AppImage`, then run it |
 | Any distribution (manual) | `xtux-<version>-linux-x86_64.tar.gz` | unpack anywhere and run `./xtux-launcher` |
 
 The packages put the binaries into `/usr/lib/xtux` with `xtux-launcher`, `xtux-cli` and `xtux-service` linked
@@ -78,6 +79,13 @@ into `/usr/bin`, add the launcher to the application menu and pull in the librar
 the Microsoft sign-in, OpenSSL 3, D-Bus, fontconfig, xkbcommon, Wayland/X11 and OpenGL). They need glibc 2.39 or
 newer. Keep `xtux-service` in the same folder as the other two when you use the archive: the clients start it
 from there.
+
+The AppImage brings the libraries of the launcher and the service and needs glibc 2.39 or newer like the packages.
+For the Microsoft sign-in it uses the system's WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian and Ubuntu,
+`webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch). `./xtux-*.AppImage cli <command>` runs the command line tool.
+On the first start of each version it copies its programs to `~/.local/share/xtux/appimage/`, because the service
+keeps running for downloads and games after the launcher is closed; copies of other versions are removed once
+nothing runs from them.
 
 **Wine is not a dependency.** The guided setup of the launcher (or `xtux-cli setup`) downloads the Tux-Force Wine
 build into xTux's data folder; a distribution Wine is not used. Games need working Vulkan drivers for DXVK and

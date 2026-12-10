@@ -1,0 +1,62 @@
+#!/bin/sh
+# AppRun of the xTux AppImage.
+#
+# The launcher and the command line tool start xtux-service, and the service outlives them while a download or a
+# game runs (it exits after five idle minutes). An AppImage is only mounted while the program it started runs, so a
+# service started from the mount would lose its own files when the launcher closes. That is why the binaries run
+# from a copy in the data folder: on the first start of each build they are copied to
+# $XDG_DATA_HOME/xtux/appimage/<commit>, and copies of other builds are removed once nothing runs from them.
+#
+#   xtux-<version>-x86_64.AppImage                 starts the launcher
+#   xtux-<version>-x86_64.AppImage cli <args>      runs xtux-cli
+#   xtux-<version>-x86_64.AppImage service <args>  runs xtux-service
+# A symlink named xtux-cli or xtux-service to the AppImage runs that program as well.
+set -eu
+
+here=$(dirname "$(readlink -f "$0")")
+
+case "$(basename "${ARGV0:-$0}")" in
+  xtux-cli) tool=xtux-cli ;;
+  xtux-service) tool=xtux-service ;;
+  *)
+    case "${1:-}" in
+      cli) tool=xtux-cli; shift ;;
+      service) tool=xtux-service; shift ;;
+      *) tool=xtux-launcher ;;
+    esac
+    ;;
+esac
+
+commit=$(sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' "$here/BUILD-INFO.json")
+base="${XDG_DATA_HOME:-$HOME/.local/share}/xtux/appimage"
+dest="$base/${commit:-unknown}"
+
+# True while a program runs from the given folder.
+in_use() {
+  for proc in /proc/[0-9]*; do
+    case "$(readlink "$proc/exe" 2>/dev/null)" in
+      "$1"/*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+if [ ! -f "$dest/.complete" ]; then
+  mkdir -p "$base"
+  tmp=$(mktemp -d "$base/.new.XXXXXX")
+  cp -a "$here/usr" "$here/BUILD-INFO.json" "$tmp/"
+  touch "$tmp/.complete"
+  # A folder without the marker is left over from an interrupted copy.
+  if [ -d "$dest" ] && [ ! -f "$dest/.complete" ]; then
+    rm -rf "$dest"
+  fi
+  # Fails when another start of the same build was faster; its copy is just as good.
+  mv -T "$tmp" "$dest" 2>/dev/null || rm -rf "$tmp"
+fi
+
+for old in "$base"/*; do
+  [ -d "$old" ] && [ "$old" != "$dest" ] || continue
+  in_use "$old" || rm -rf "$old"
+done
+
+exec "$dest/usr/bin/$tool" "$@"

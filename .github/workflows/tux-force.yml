@@ -1,7 +1,8 @@
 # Tux-Force (xTux) CI: build the workspace on Linux x86_64, run the tests
 # and publish the CLI, service and launcher archive as a downloadable artifact (GitHub attaches the source code to
 # every release itself). From that archive the CI builds the Flatpak bundle and native packages (.deb, .rpm, Arch
-# .pkg.tar.zst, packaging/linux) and installs the packages in Debian, Ubuntu, Fedora, openSUSE and Arch containers.
+# .pkg.tar.zst, packaging/linux) and an AppImage (packaging/appimage), and installs or starts them in Debian, Ubuntu,
+# Fedora, openSUSE and Arch containers.
 # A pushed v<version of xtux-cli> tag publishes a release after both checks succeed,
 # but only when the tagged commit is part of main (releases come from main, see README.md).
 # The licenses job checks the licenses and sources of all dependencies
@@ -240,6 +241,131 @@ jobs:
           path: packages/
           if-no-files-found: error
 
+  # AppImage from the binaries of the build job (packaging/appimage). Built on the same Ubuntu as the binaries, whose
+  # libraries it bundles for the launcher and the service.
+  appimage:
+    name: AppImage
+    needs: build
+    runs-on: ubuntu-24.04
+    env:
+      # The tools are AppImages themselves; the runner has no FUSE.
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: xtux-linux-x86_64
+          path: release
+
+      - name: Install tools
+        env:
+          LINUXDEPLOY_VERSION: 1-alpha-20251107-1
+          LINUXDEPLOY_SHA256: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+          APPIMAGETOOL_VERSION: 1.9.1
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+          RUNTIME_VERSION: "20251108"
+          RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends patchelf file libfontconfig1 libdbus-1-3 libssl3t64 libxml2
+          tools="$RUNNER_TEMP/appimage-tools"
+          mkdir -p "$tools"
+          curl -fsSLo "$tools/linuxdeploy" \
+            "https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_VERSION/linuxdeploy-x86_64.AppImage"
+          curl -fsSLo "$tools/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-x86_64.AppImage"
+          curl -fsSLo "$tools/runtime-x86_64" \
+            "https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_VERSION/runtime-x86_64"
+          printf '%s  %s\n' \
+            "$LINUXDEPLOY_SHA256" "$tools/linuxdeploy" \
+            "$APPIMAGETOOL_SHA256" "$tools/appimagetool" \
+            "$RUNTIME_SHA256" "$tools/runtime-x86_64" | sha256sum -c
+          chmod +x "$tools/linuxdeploy" "$tools/appimagetool"
+          echo "$tools" >> "$GITHUB_PATH"
+          echo "APPIMAGE_RUNTIME=$tools/runtime-x86_64" >> "$GITHUB_ENV"
+
+      - name: Build the AppImage
+        run: |
+          packaging/appimage/build-appimage.sh release/xtux-*-linux-x86_64.tar.gz appimage
+          (cd appimage && for f in *.AppImage; do sha256sum "$f" > "$f.sha256"; done)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xtux-appimage
+          path: appimage/
+          if-no-files-found: error
+
+  # Starts the AppImage in plain containers. First with only fontconfig, which every desktop has: the launcher and the
+  # service must run with what the AppImage brings. Then with the distribution's WebKitGTK 4.1, which xtux-cli uses
+  # for the sign-in.
+  appimage-smoke:
+    name: AppImage on ${{ matrix.distro }}
+    needs: appimage
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: Debian 13
+            image: debian:trixie
+            base: apt-get update && apt-get install -y libfontconfig1
+            webkit: apt-get install -y libwebkit2gtk-4.1-0
+          - distro: Ubuntu 24.04
+            image: ubuntu:24.04
+            base: apt-get update && apt-get install -y libfontconfig1
+            webkit: apt-get install -y libwebkit2gtk-4.1-0
+          - distro: Fedora
+            image: fedora:latest
+            base: dnf install -y fontconfig
+            webkit: dnf install -y webkit2gtk4.1
+          - distro: openSUSE Tumbleweed
+            image: opensuse/tumbleweed
+            base: zypper --non-interactive install fontconfig
+            webkit: zypper --non-interactive install libwebkit2gtk-4_1-0
+          - distro: Arch Linux
+            image: archlinux:latest
+            base: pacman -Syu --noconfirm fontconfig
+            webkit: pacman -S --noconfirm webkit2gtk-4.1
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: xtux-appimage
+          path: appimage
+
+      - name: Launcher and service
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -x
+          ${{ matrix.base }}
+          cd appimage
+          sha256sum -c ./*.sha256
+          chmod +x ./*.AppImage
+          ./*.AppImage --appimage-extract >/dev/null
+          if ldd squashfs-root/usr/bin/xtux-launcher squashfs-root/usr/bin/xtux-service | grep 'not found'; then
+            exit 1
+          fi
+          ./*.AppImage --version
+          # AppRun runs the binaries from a copy in the data folder.
+          test -x "$HOME/.local/share/xtux/appimage/"*/usr/bin/xtux-service
+
+      - name: Sign-in helper with the system WebKitGTK
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -x
+          ${{ matrix.webkit }}
+          cd appimage
+          if ldd squashfs-root/usr/bin/xtux-cli | grep 'not found'; then
+            exit 1
+          fi
+          ./*.AppImage cli --version
+          ./*.AppImage cli --help
+
   # Installs each package with the distribution's package manager, which pulls in the declared dependencies, and
   # checks that every library resolves and the binaries start.
   package-smoke:
@@ -293,7 +419,7 @@ jobs:
 
   release:
     name: Release
-    needs: [build, licenses, flatpak, packages, package-smoke]
+    needs: [build, licenses, flatpak, packages, package-smoke, appimage, appimage-smoke]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -328,6 +454,11 @@ jobs:
           name: xtux-packages
           path: release
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: xtux-appimage
+          path: release
+
       - name: Publish release and upload CI-built assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -335,7 +466,7 @@ jobs:
         run: |
           (cd release && sha256sum xtux-linux-x86_64.flatpak > xtux-linux-x86_64.flatpak.sha256)
           (cd release && sha256sum -c *.sha256)
-          assets=(release/*.tar.gz release/*.flatpak release/*.deb release/*.rpm release/*.pkg.tar.zst release/*.sha256)
+          assets=(release/*.tar.gz release/*.flatpak release/*.deb release/*.rpm release/*.pkg.tar.zst release/*.AppImage release/*.sha256)
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else
